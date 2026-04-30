@@ -17,6 +17,7 @@ Score composition
 
   fatigue_score = rolling mean of raw_score over last FATIGUE_SMOOTH_FRAMES frames
 """
+
 from collections import deque
 
 import config
@@ -27,8 +28,9 @@ from src.fatigue.perclos import PerclosTracker
 
 
 class ClassicalPipeline:
-    def __init__(self, fps: float = 30.0):
-        self._perclos = PerclosTracker(fps)
+    def __init__(self, fps: float = 30.0, perclos: PerclosTracker | None = None):
+        # Allow PerclosTracker injection for testing and flexibility
+        self._perclos = perclos if perclos is not None else PerclosTracker(fps)
         self._head_pose_counter = 0
         self._yawn_counter = 0
         # Short rolling window to smooth the final fatigue score
@@ -60,7 +62,7 @@ class ClassicalPipeline:
         pose = estimate_pose(face_data["pose_pts"], frame_w, frame_h)
 
         perclos_result = self._perclos.update(ear)
-        perclos    = perclos_result["perclos"]
+        perclos = perclos_result["perclos"]
         microsleep = perclos_result["microsleep"]
 
         # Yawn: require sustained MAR above threshold (avoids one-frame mouth opens)
@@ -87,11 +89,11 @@ class ClassicalPipeline:
             head_abnormal = self._head_pose_counter >= config.HEAD_POSE_FRAMES
 
         # Weighted raw fatigue score
-        eye_component   = min(perclos / config.PERCLOS_THRESHOLD, 1.0) * 0.50
+        eye_component = min(perclos / config.PERCLOS_THRESHOLD, 1.0) * 0.50
         micro_component = 1.0 * 0.20 if microsleep else 0.0
-        yawn_component  = 1.0 * 0.15 if yawn else 0.0
-        pose_component  = 1.0 * 0.15 if head_abnormal else 0.0
-        raw_score       = eye_component + micro_component + yawn_component + pose_component
+        yawn_component = 1.0 * 0.15 if yawn else 0.0
+        pose_component = 1.0 * 0.15 if head_abnormal else 0.0
+        raw_score = eye_component + micro_component + yawn_component + pose_component
 
         # Smooth fatigue score to prevent single-frame spikes triggering an alert
         self._score_buffer.append(raw_score)

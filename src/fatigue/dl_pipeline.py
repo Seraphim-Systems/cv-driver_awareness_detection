@@ -15,6 +15,7 @@ Output
 }
 Returns None if the model weights haven't been loaded yet.
 """
+
 import os
 import cv2
 import numpy as np
@@ -23,21 +24,25 @@ from collections import deque
 from torchvision import transforms
 
 import config
-from src.models.mobilenet import BinaryMobileNetV2
+from src.models import load_binary_model, BinaryMobileNetV2
 
 # Normalisation stats matching ImageNet pretrain (used in fine-tuning too)
 _NORM_MEAN = [0.485, 0.456, 0.406]
-_NORM_STD  = [0.229, 0.224, 0.225]
+_NORM_STD = [0.229, 0.224, 0.225]
 
-_TRANSFORM = transforms.Compose([
-    transforms.ToPILImage(),
-    transforms.Resize((config.DL_IMAGE_SIZE, config.DL_IMAGE_SIZE)),
-    transforms.ToTensor(),
-    transforms.Normalize(mean=_NORM_MEAN, std=_NORM_STD),
-])
+_TRANSFORM = transforms.Compose(
+    [
+        transforms.ToPILImage(),
+        transforms.Resize((config.DL_IMAGE_SIZE, config.DL_IMAGE_SIZE)),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=_NORM_MEAN, std=_NORM_STD),
+    ]
+)
 
 
-def _crop_region(frame: np.ndarray, pts: np.ndarray, pad: float = 0.3) -> np.ndarray | None:
+def _crop_region(
+    frame: np.ndarray, pts: np.ndarray, pad: float = 0.3
+) -> np.ndarray | None:
     """
     Crop a rectangular region around a set of landmark pixels with padding.
     Returns None if the region is out of bounds.
@@ -55,32 +60,32 @@ def _crop_region(frame: np.ndarray, pts: np.ndarray, pad: float = 0.3) -> np.nda
 
 
 class DLPipeline:
-    def __init__(self):
-        self._device = torch.device(config.DL_DEVICE)
-        self._eye_model: BinaryMobileNetV2 | None = None
-        self._yawn_model: BinaryMobileNetV2 | None = None
+    def __init__(
+        self,
+        eye_model: BinaryMobileNetV2 | None = None,
+        yawn_model: BinaryMobileNetV2 | None = None,
+        device: torch.device | None = None,
+    ):
+        """Deep learning pipeline with constructor injection.
+
+        If models are not provided, they will be loaded from disk using the
+        central `load_binary_model` factory.
+        """
+        self._device = device or torch.device(config.DL_DEVICE)
+        self._eye_model: BinaryMobileNetV2 | None = eye_model
+        self._yawn_model: BinaryMobileNetV2 | None = yawn_model
         # Rolling buffers to smooth noisy per-frame probabilities
-        self._eye_buf:  deque[float] = deque(maxlen=config.DL_SMOOTH_FRAMES)
+        self._eye_buf: deque[float] = deque(maxlen=config.DL_SMOOTH_FRAMES)
         self._yawn_buf: deque[float] = deque(maxlen=config.DL_SMOOTH_FRAMES)
         self._load_models()
 
     def _load_models(self) -> None:
-        """Load saved weights if the checkpoint files exist."""
-        if os.path.exists(config.EYE_MODEL_PATH):
-            model = BinaryMobileNetV2(pretrained=False)
-            model.load_state_dict(
-                torch.load(config.EYE_MODEL_PATH, map_location=self._device)
-            )
-            model.eval()
-            self._eye_model = model.to(self._device)
+        """Load models from disk only if not supplied via constructor injection."""
+        if self._eye_model is None:
+            self._eye_model = load_binary_model(config.EYE_MODEL_PATH, self._device)
 
-        if os.path.exists(config.YAWN_MODEL_PATH):
-            model = BinaryMobileNetV2(pretrained=False)
-            model.load_state_dict(
-                torch.load(config.YAWN_MODEL_PATH, map_location=self._device)
-            )
-            model.eval()
-            self._yawn_model = model.to(self._device)
+        if self._yawn_model is None:
+            self._yawn_model = load_binary_model(config.YAWN_MODEL_PATH, self._device)
 
     def models_ready(self) -> bool:
         return self._eye_model is not None and self._yawn_model is not None
@@ -98,25 +103,35 @@ class DLPipeline:
             return None
 
         from src.fatigue.landmarks import LEFT_EYE, RIGHT_EYE, MOUTH_MAR
+
         lm_px = face_data["landmarks_px"]
 
         # --- Eye crop: average left+right eye region ---
-        left_crop  = _crop_region(bgr_frame, lm_px[LEFT_EYE])
+        left_crop = _crop_region(bgr_frame, lm_px[LEFT_EYE])
         right_crop = _crop_region(bgr_frame, lm_px[RIGHT_EYE])
         mouth_crop = _crop_region(bgr_frame, face_data["mouth_mar"], pad=0.2)
 
-        eye_prob  = self._run_model(self._eye_model,  left_crop) \
-                    if left_crop is not None else None
-        eye_prob_r = self._run_model(self._eye_model, right_crop) \
-                    if right_crop is not None else None
+        eye_prob = (
+            self._run_model(self._eye_model, left_crop)
+            if left_crop is not None
+            else None
+        )
+        eye_prob_r = (
+            self._run_model(self._eye_model, right_crop)
+            if right_crop is not None
+            else None
+        )
 
         if eye_prob is not None and eye_prob_r is not None:
             eye_prob = (eye_prob + eye_prob_r) / 2.0
         elif eye_prob_r is not None:
             eye_prob = eye_prob_r
 
-        yawn_prob = self._run_model(self._yawn_model, mouth_crop) \
-                    if mouth_crop is not None else 0.0
+        yawn_prob = (
+            self._run_model(self._yawn_model, mouth_crop)
+            if mouth_crop is not None
+            else 0.0
+        )
 
         if eye_prob is None:
             eye_prob = 0.0
@@ -124,20 +139,20 @@ class DLPipeline:
         # Smooth probabilities over recent frames to avoid single-frame spikes
         self._eye_buf.append(eye_prob)
         self._yawn_buf.append(yawn_prob)
-        eye_prob  = sum(self._eye_buf)  / len(self._eye_buf)
+        eye_prob = sum(self._eye_buf) / len(self._eye_buf)
         yawn_prob = sum(self._yawn_buf) / len(self._yawn_buf)
 
-        eye_closed = eye_prob  >= config.DL_CONFIDENCE_THRESHOLD
-        yawn       = yawn_prob >= config.DL_CONFIDENCE_THRESHOLD
+        eye_closed = eye_prob >= config.DL_CONFIDENCE_THRESHOLD
+        yawn = yawn_prob >= config.DL_CONFIDENCE_THRESHOLD
 
         # Simple fatigue score from DL
         fatigue_score = 0.6 * eye_prob + 0.4 * yawn_prob
 
         return {
-            "eye_prob":     float(eye_prob),
-            "yawn_prob":    float(yawn_prob),
-            "eye_closed":   eye_closed,
-            "yawn":         yawn,
+            "eye_prob": float(eye_prob),
+            "yawn_prob": float(yawn_prob),
+            "eye_closed": eye_closed,
+            "yawn": yawn,
             "fatigue_score": float(fatigue_score),
         }
 
