@@ -1,0 +1,19 @@
+version: "3.8"
+
+services:
+  app:
+    image: cv-driver-detect:prod
+    # Use 'expose' so the port is available to other services on the compose network
+    # but not bound on the host. The external proxy will route traffic.
+    expose:
+      - "8000"
+    environment:
+      - PYTHONUNBUFFERED=1
+    restart: unless-stopped
+    networks:
+      - proxy
+
+networks:
+  proxy:
+    external: true
+    name: proxy

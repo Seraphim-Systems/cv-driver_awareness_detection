@@ -1,0 +1,14 @@
+version: "3.8"
+
+services:
+  app:
+    build: .
+    image: cv-driver-detect:dev
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./models:/app/models:ro
+      - ./assets:/app/assets:ro
+    environment:
+      - PYTHONUNBUFFERED=1
+    restart: unless-stopped
