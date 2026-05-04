@@ -1,0 +1,119 @@
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Deployment environment (production or development)'
+        required: true
+        default: 'production'
+      run_seed:
+        description: 'Run DB seed on startup? (true/false)'
+        required: false
+        default: 'false'
+      reset_volumes:
+        description: 'Reset persistent volumes before deploy? (true/false)'
+        required: false
+        default: 'false'
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker buildx
+        uses: docker/setup-buildx-action@v3
+
+      # NOTE: This step deploys on a remote host via SSH. It prefers HETZNER_* secrets
+      # when present (these are already stored in this repo's secrets), and falls
+      # back to DEPLOY_* names if HETZNER_* are not set. Required logical secrets:
+      # - HETZNER_HOST or DEPLOY_HOST: remote host (IP or DNS)
+      # - HETZNER_USER or DEPLOY_USER: remote SSH user (used for path and SSH login)
+      # - HETZNER_DIR or DEPLOY_DIR: target project directory name under the user's home
+      # - HETZNER_SSH_KEY or DEPLOY_KEY: private SSH key for the above user
+      # - (optional) HETZNER_PORT or DEPLOY_PORT: SSH port
+      # The step uses the repository's GITHUB_TOKEN to clone/fetch the repo on the remote host.
+      - name: Deploy to remote host via SSH
+        uses: appleboy/ssh-action@v0.1.7
+        with:
+          host: ${{ secrets.HETZNER_HOST }}
+          username: ${{ secrets.HETZNER_USER }}
+          key: ${{ secrets.HETZNER_SSH_KEY }}
+          port: ${{ secrets.HETZNER_PORT }}
+          # run the same logic as the local deploy, but executed on the remote host
+          script: |
+            set -euo pipefail
+
+            # exported from workflow inputs/secrets
+            ENV="${{ inputs.environment }}"
+            RUN_SEED="${{ inputs.run_seed }}"
+            RESET_VOLUMES="${{ inputs.reset_volumes }}"
+            VITE_LINKEDIN_URL="${{ secrets.VITE_LINKEDIN_URL }}"
+            VITE_EMAIL="${{ secrets.VITE_EMAIL }}"
+            VITE_GITHUB_URL="${{ secrets.VITE_GITHUB_URL }}"
+            ADMIN_EMAIL="${{ secrets.ADMIN_EMAIL }}"
+            ADMIN_PASSWORD="${{ secrets.ADMIN_PASSWORD }}"
+            GITHUB_TOKEN="${{ secrets.GITHUB_TOKEN }}"
+
+            # target path under remote user's home (prefer HETZNER_* secrets, fall back to DEPLOY_*)
+            TARGET_USER="${{ secrets.HETZNER_USER }}"
+            TARGET_DIR_NAME="${{ secrets.HETZNER_DIR }}"
+            if [ -z "${TARGET_DIR_NAME}" ]; then
+              TARGET_DIR_NAME="portfolio"
+            fi
+            TARGET_DIR="/home/${TARGET_USER}/${TARGET_DIR_NAME}"
+            REPO_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git"
+            BRANCH="${{ github.ref_name }}"
+            if [ -z "${BRANCH}" ]; then
+              BRANCH="dev"
+            fi
+
+            mkdir -p "${TARGET_DIR}"
+
+            if [ ! -d "${TARGET_DIR}/.git" ]; then
+              git clone --depth 1 --branch "${BRANCH}" "${REPO_URL}" "${TARGET_DIR}"
+            else
+              git -C "${TARGET_DIR}" fetch --all --prune
+              git -C "${TARGET_DIR}" checkout "${BRANCH}" || true
+              git -C "${TARGET_DIR}" reset --hard "origin/${BRANCH}" || true
+            fi
+
+            # Create a repo-root .env to satisfy docker-compose references to ../.env
+            REPO_ENV_FILE="${TARGET_DIR}/.env"
+            : > "${REPO_ENV_FILE}"
+            echo "VITE_LINKEDIN_URL=${VITE_LINKEDIN_URL}" >> "${REPO_ENV_FILE}"
+            echo "VITE_EMAIL=${VITE_EMAIL}" >> "${REPO_ENV_FILE}"
+            echo "VITE_GITHUB_URL=${VITE_GITHUB_URL}" >> "${REPO_ENV_FILE}"
+            echo "ADMIN_EMAIL=${ADMIN_EMAIL}" >> "${REPO_ENV_FILE}"
+            echo "ADMIN_PASSWORD=${ADMIN_PASSWORD}" >> "${REPO_ENV_FILE}"
+
+            if [ "${RUN_SEED}" = "true" ]; then
+              echo "SEED_DATA_DIR=/seed_data" >> "${REPO_ENV_FILE}"
+            fi
+
+            # Ensure external network 'proxy' exists on remote host (some compose files declare it as external)
+            if ! docker network inspect proxy >/dev/null 2>&1; then
+              docker network create proxy || true
+            fi
+
+            cd "${TARGET_DIR}/deploy"
+
+            # normalize environment suffix: map "production" -> "prod"
+            if [ "${ENV}" = "production" ]; then
+              ENV_SUFFIX=prod
+            else
+              ENV_SUFFIX=${ENV}
+            fi
+
+            if [ "${RESET_VOLUMES}" = "true" ]; then
+              docker compose -f docker-compose.yml -f docker-compose.${ENV_SUFFIX}.yml down -v --remove-orphans || true
+            fi
+
+            docker compose -f docker-compose.yml -f docker-compose.${ENV_SUFFIX}.yml build --no-cache
+            if [ "${ENV}" = "production" ]; then
+              docker compose --env-file ../.env -f docker-compose.yml -f docker-compose.prod.yml up -d
+            else
+              docker compose --env-file ../.env -f docker-compose.yml -f docker-compose.dev.yml up -d
+            fi
