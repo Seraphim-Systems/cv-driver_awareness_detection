@@ -127,14 +127,17 @@ class DLPipeline:
         elif eye_prob_r is not None:
             eye_prob = eye_prob_r
 
-        yawn_prob = (
+        # Model trained class 0=closed, class 1=open → predict_proba returns P(open)
+        # Invert so eye_prob = P(closed)
+        eye_prob = (1.0 - eye_prob) if eye_prob is not None else 0.0
+
+        _yawn_raw = (
             self._run_model(self._yawn_model, mouth_crop)
             if mouth_crop is not None
-            else 0.0
+            else None
         )
-
-        if eye_prob is None:
-            eye_prob = 0.0
+        # Model appears to return P(not_yawning); invert so yawn_prob = P(yawning)
+        yawn_prob = (1.0 - _yawn_raw) if _yawn_raw is not None else 0.0
 
         # Smooth probabilities over recent frames to avoid single-frame spikes
         self._eye_buf.append(eye_prob)

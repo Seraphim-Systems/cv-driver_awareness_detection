@@ -33,8 +33,13 @@ class ClassicalPipeline:
         self._perclos = perclos if perclos is not None else PerclosTracker(fps)
         self._head_pose_counter = 0
         self._yawn_counter = 0
-        # Short rolling window to smooth the final fatigue score
-        self._score_buffer: deque[float] = deque(maxlen=config.FATIGUE_SMOOTH_FRAMES)
+        # Scale frame-count thresholds by fps so timing is consistent
+        # (config values are calibrated for 30 fps; WebSocket runs at 10 fps)
+        _fps_scale = fps / 30.0
+        self._head_pose_frames = max(3, int(config.HEAD_POSE_FRAMES * _fps_scale))
+        self._yawn_frames = max(2, int(config.YAWN_FRAMES * _fps_scale))
+        # Short rolling window to smooth the final fatigue score (~3 s regardless of fps)
+        self._score_buffer: deque[float] = deque(maxlen=max(5, int(config.FATIGUE_SMOOTH_FRAMES * _fps_scale)))
 
     def process(self, face_data: dict, frame_w: int, frame_h: int) -> dict:
         """
@@ -70,7 +75,7 @@ class ClassicalPipeline:
             self._yawn_counter += 1
         else:
             self._yawn_counter = max(0, self._yawn_counter - 1)
-        yawn = self._yawn_counter >= config.YAWN_FRAMES
+        yawn = self._yawn_counter >= self._yawn_frames
 
         # Head pose abnormality
         head_abnormal = False
@@ -86,7 +91,7 @@ class ClassicalPipeline:
                 self._head_pose_counter += 1
             else:
                 self._head_pose_counter = 0
-            head_abnormal = self._head_pose_counter >= config.HEAD_POSE_FRAMES
+            head_abnormal = self._head_pose_counter >= self._head_pose_frames
 
         # Weighted raw fatigue score
         eye_component = min(perclos / config.PERCLOS_THRESHOLD, 1.0) * 0.50

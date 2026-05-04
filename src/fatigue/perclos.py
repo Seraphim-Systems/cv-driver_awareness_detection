@@ -16,6 +16,8 @@ class PerclosTracker:
         self._window_size = int(config.PERCLOS_WINDOW_SEC * fps)
         self._buffer: deque[bool] = deque(maxlen=self._window_size)
         self._consecutive_closed = 0
+        # Scale microsleep threshold by fps so timing is consistent (config designed for 30 fps)
+        self._microsleep_frames = max(3, int(config.MICROSLEEP_FRAMES * fps / 30.0))
 
     def update(self, ear: float) -> dict:
         """
@@ -37,7 +39,7 @@ class PerclosTracker:
             self._consecutive_closed = 0
 
         perclos = sum(self._buffer) / len(self._buffer) if self._buffer else 0.0
-        microsleep = self._consecutive_closed >= config.MICROSLEEP_FRAMES
+        microsleep = self._consecutive_closed >= self._microsleep_frames
 
         return {
             "perclos": perclos,

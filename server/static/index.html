@@ -1,0 +1,698 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Driver Awareness Monitor</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: #0a0a0f;
+      color: #e2e8f0;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* ── Top status bar ────────────────────────────────────────────── */
+    #status-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 16px;
+      background: #111118;
+      border-bottom: 1px solid #1e1e2e;
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+    #ws-status { font-weight: 600; letter-spacing: .04em; }
+    #ws-status.connected    { color: #22c55e; }
+    #ws-status.connecting   { color: #f59e0b; }
+    #ws-status.disconnected { color: #ef4444; }
+    .pill {
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: .06em;
+    }
+    .pill.on  { background: #14532d; color: #4ade80; }
+    .pill.off { background: #1c1c2e; color: #64748b; }
+
+    /* ── Main layout ───────────────────────────────────────────────── */
+    #main {
+      flex: 1;
+      display: flex;
+      gap: 0;
+      overflow: hidden;
+    }
+
+    /* ── Video column ──────────────────────────────────────────────── */
+    #video-col {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+      background: #000;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1);   /* mirror — natural for driver */
+      display: block;
+    }
+    #overlay-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    /* Hidden canvas for frame capture */
+    #capture-canvas { display: none; }
+
+    /* ── Alert flash ───────────────────────────────────────────────── */
+    #alert-flash {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: rgba(239, 68, 68, 0);
+      transition: background .15s;
+    }
+    #alert-flash.active { background: rgba(239, 68, 68, 0.30); }
+
+    /* ── Sidebar ───────────────────────────────────────────────────── */
+    #sidebar {
+      width: 260px;
+      flex-shrink: 0;
+      background: #111118;
+      border-left: 1px solid #1e1e2e;
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      padding: 14px 12px;
+      gap: 14px;
+    }
+
+    /* ── State badge ───────────────────────────────────────────────── */
+    #state-badge {
+      text-align: center;
+      padding: 10px;
+      border-radius: 10px;
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: .1em;
+      text-transform: uppercase;
+      transition: background .25s, color .25s;
+    }
+    #state-badge.INACTIVE    { background: #1e1e2e; color: #64748b; }
+    #state-badge.ACTIVATING  { background: #78350f; color: #fcd34d; }
+    #state-badge.ACTIVE      { background: #14532d; color: #4ade80; }
+    #state-badge.ALERT       { background: #7f1d1d; color: #fca5a5; animation: pulse 1s ease-in-out infinite; }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50%       { opacity: .6; }
+    }
+
+    /* ── Gesture guide ─────────────────────────────────────────────── */
+    #gesture-guide {
+      background: #1a1a2e;
+      border-radius: 10px;
+      padding: 12px;
+      border: 1px solid #2d2d44;
+    }
+    #gesture-guide h3 {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+      color: #94a3b8;
+      margin-bottom: 10px;
+    }
+    .gesture-step {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      margin-bottom: 6px;
+      background: #0f0f1a;
+      border: 1px solid #1e1e2e;
+      transition: border-color .2s, background .2s;
+    }
+    .gesture-step.current {
+      border-color: #f59e0b;
+      background: #1c1500;
+    }
+    .gesture-step.done {
+      border-color: #22c55e;
+      background: #001a0a;
+    }
+    .gesture-step .icon { font-size: 22px; }
+    .gesture-step .label { font-size: 12px; color: #94a3b8; }
+    .gesture-step .label strong { color: #e2e8f0; display: block; font-size: 13px; }
+    #hold-bar-wrap {
+      height: 4px;
+      background: #1e1e2e;
+      border-radius: 2px;
+      margin-top: 8px;
+      overflow: hidden;
+    }
+    #hold-bar {
+      height: 100%;
+      background: #f59e0b;
+      border-radius: 2px;
+      width: 0%;
+      transition: width .1s;
+    }
+    #timer { font-size: 11px; color: #64748b; text-align: right; margin-top: 4px; }
+
+    /* ── Metrics panel ─────────────────────────────────────────────── */
+    .metric-card {
+      background: #1a1a2e;
+      border: 1px solid #2d2d44;
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .metric-card h3 {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+      color: #64748b;
+      margin-bottom: 8px;
+    }
+    .metric-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 3px 0;
+      font-size: 12px;
+    }
+    .metric-row .name { color: #94a3b8; }
+    .metric-row .val  { font-weight: 700; font-variant-numeric: tabular-nums; color: #e2e8f0; }
+    .metric-row .val.warn { color: #fbbf24; }
+    .metric-row .val.alert { color: #f87171; }
+    .metric-row .val.ok   { color: #4ade80; }
+
+    /* Fatigue score bar */
+    #score-bar-wrap {
+      height: 8px;
+      background: #0f0f1a;
+      border-radius: 4px;
+      margin-top: 8px;
+      overflow: hidden;
+    }
+    #score-bar {
+      height: 100%;
+      border-radius: 4px;
+      width: 0%;
+      transition: width .3s, background .3s;
+      background: #22c55e;
+    }
+
+    /* ── Indicators (face/hand) ────────────────────────────────────── */
+    #indicators {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .indicator {
+      flex: 1;
+      min-width: 80px;
+      background: #1a1a2e;
+      border: 1px solid #2d2d44;
+      border-radius: 8px;
+      padding: 8px 6px;
+      text-align: center;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: .06em;
+      text-transform: uppercase;
+      color: #64748b;
+      transition: background .2s, color .2s, border-color .2s;
+    }
+    .indicator .icon { font-size: 18px; display: block; margin-bottom: 3px; }
+    .indicator.on { background: #14532d; border-color: #166534; color: #4ade80; }
+
+    /* ── fps ───────────────────────────────────────────────────────── */
+    #fps-label { font-size: 10px; color: #334155; text-align: center; }
+  </style>
+</head>
+<body>
+
+<!-- Hidden elements for capture -->
+<canvas id="capture-canvas"></canvas>
+
+<div id="status-bar">
+  <span id="ws-status" class="disconnected">● DISCONNECTED</span>
+  <span id="fps-label">-- fps</span>
+  <span style="display:flex;gap:6px">
+    <span id="pill-face" class="pill off">Face</span>
+    <span id="pill-hand" class="pill off">Hand</span>
+    <span id="pill-models" class="pill off">DL Models</span>
+  </span>
+</div>
+
+<div id="main">
+  <div id="video-col">
+    <video id="webcam" autoplay playsinline muted></video>
+    <canvas id="overlay-canvas"></canvas>
+    <div id="alert-flash"></div>
+  </div>
+
+  <div id="sidebar">
+    <!-- State badge -->
+    <div id="state-badge" class="INACTIVE">INACTIVE</div>
+
+    <!-- Gesture activation guide (hidden when ACTIVE/ALERT) -->
+    <div id="gesture-guide">
+      <h3>Activation Sequence</h3>
+      <div class="gesture-step" id="step-0">
+        <span class="icon">👍</span>
+        <span class="label"><strong>Thumbs Up</strong>Hold for ~1 second</span>
+      </div>
+      <div class="gesture-step" id="step-1">
+        <span class="icon">✌️</span>
+        <span class="label"><strong>Peace Sign</strong>Hold for ~1 second</span>
+      </div>
+      <div id="hold-bar-wrap"><div id="hold-bar"></div></div>
+      <div id="timer">&nbsp;</div>
+    </div>
+
+    <!-- Fatigue metrics (always visible; greyed-out when inactive) -->
+    <div class="metric-card">
+      <h3>Classical Pipeline</h3>
+      <div class="metric-row">
+        <span class="name">EAR</span>
+        <span class="val" id="m-ear">—</span>
+      </div>
+      <div class="metric-row">
+        <span class="name">MAR</span>
+        <span class="val" id="m-mar">—</span>
+      </div>
+      <div class="metric-row">
+        <span class="name">PERCLOS</span>
+        <span class="val" id="m-perclos">—</span>
+      </div>
+      <div class="metric-row">
+        <span class="name">Microsleep</span>
+        <span class="val" id="m-microsleep">—</span>
+      </div>
+      <div class="metric-row">
+        <span class="name">Yawn</span>
+        <span class="val" id="m-yawn">—</span>
+      </div>
+      <div class="metric-row">
+        <span class="name">Head Droop</span>
+        <span class="val" id="m-head">—</span>
+      </div>
+    </div>
+
+    <div class="metric-card" id="dl-card">
+      <h3>DL Pipeline</h3>
+      <div class="metric-row">
+        <span class="name">Eye (closed prob)</span>
+        <span class="val" id="m-eye-prob">—</span>
+      </div>
+      <div class="metric-row">
+        <span class="name">Yawn prob</span>
+        <span class="val" id="m-yawn-prob">—</span>
+      </div>
+    </div>
+
+    <div class="metric-card">
+      <h3>Fatigue Score</h3>
+      <div class="metric-row">
+        <span class="name">Fused</span>
+        <span class="val" id="m-fused">0.00</span>
+      </div>
+      <div id="score-bar-wrap"><div id="score-bar"></div></div>
+    </div>
+
+    <div id="indicators">
+      <div class="indicator" id="ind-face">
+        <span class="icon">😐</span>Face
+      </div>
+      <div class="indicator" id="ind-hand">
+        <span class="icon">🖐</span>Hand
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+'use strict';
+
+// ── Config ──────────────────────────────────────────────────────────────────
+const SEND_FPS   = 10;          // frames per second sent over WebSocket
+const JPEG_QUAL  = 0.72;        // JPEG quality for frame encoding
+const WS_URL     = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
+
+// ── DOM refs ─────────────────────────────────────────────────────────────────
+const video        = document.getElementById('webcam');
+const capCanvas    = document.getElementById('capture-canvas');
+const overlayCanvas= document.getElementById('overlay-canvas');
+const ctx          = overlayCanvas.getContext('2d');
+const alertFlash   = document.getElementById('alert-flash');
+const wsStatus     = document.getElementById('ws-status');
+const pillFace     = document.getElementById('pill-face');
+const pillHand     = document.getElementById('pill-hand');
+const pillModels   = document.getElementById('pill-models');
+const stateBadge   = document.getElementById('state-badge');
+const gestureGuide = document.getElementById('gesture-guide');
+const holdBar      = document.getElementById('hold-bar');
+const timerEl      = document.getElementById('timer');
+const fpsLabel     = document.getElementById('fps-label');
+
+// ── State ─────────────────────────────────────────────────────────────────────
+let ws           = null;
+let sendInterval = null;
+let reconnectTimer = null;
+let reconnectDelay = 1000;
+let lastData     = null;
+let frameCount   = 0;
+let lastFpsTime  = performance.now();
+let measuredFps  = 0;
+
+// ── Webcam ────────────────────────────────────────────────────────────────────
+async function startWebcam() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
+      audio: false
+    });
+    video.srcObject = stream;
+    await video.play();
+    console.log('Webcam started.');
+  } catch (err) {
+    console.error('Webcam error:', err);
+    wsStatus.textContent = '● CAMERA DENIED';
+    wsStatus.className = 'disconnected';
+  }
+}
+
+// ── WebSocket ─────────────────────────────────────────────────────────────────
+function connect() {
+  if (ws && ws.readyState <= WebSocket.OPEN) return;
+  wsStatus.textContent = '● CONNECTING…';
+  wsStatus.className = 'connecting';
+
+  ws = new WebSocket(WS_URL);
+
+  ws.onopen = () => {
+    wsStatus.textContent = '● CONNECTED';
+    wsStatus.className = 'connected';
+    reconnectDelay = 1000;
+    startSending();
+  };
+
+  ws.onmessage = (e) => {
+    try {
+      lastData = JSON.parse(e.data);
+    } catch (_) {}
+  };
+
+  ws.onclose = ws.onerror = () => {
+    wsStatus.textContent = '● DISCONNECTED';
+    wsStatus.className = 'disconnected';
+    stopSending();
+    lastData = null;
+    // Exponential back-off reconnect
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(() => {
+      reconnectDelay = Math.min(reconnectDelay * 1.5, 15000);
+      connect();
+    }, reconnectDelay);
+  };
+}
+
+// ── Frame capture & send ──────────────────────────────────────────────────────
+function captureFrame() {
+  if (!video.videoWidth) return null;
+  capCanvas.width  = video.videoWidth;
+  capCanvas.height = video.videoHeight;
+  const c = capCanvas.getContext('2d');
+  // Un-mirror for server (server receives normal orientation)
+  c.save();
+  c.scale(-1, 1);
+  c.drawImage(video, -capCanvas.width, 0, capCanvas.width, capCanvas.height);
+  c.restore();
+  return capCanvas.toDataURL('image/jpeg', JPEG_QUAL).split(',')[1];
+}
+
+function startSending() {
+  if (sendInterval) return;
+  sendInterval = setInterval(() => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const b64 = captureFrame();
+    if (!b64) return;
+    ws.send(JSON.stringify({ image: b64 }));
+
+    // FPS measurement
+    frameCount++;
+    const now = performance.now();
+    if (now - lastFpsTime >= 1000) {
+      measuredFps = Math.round(frameCount * 1000 / (now - lastFpsTime));
+      frameCount = 0;
+      lastFpsTime = now;
+    }
+  }, 1000 / SEND_FPS);
+}
+
+function stopSending() {
+  clearInterval(sendInterval);
+  sendInterval = null;
+}
+
+// ── HUD rendering (runs at display FPS via rAF) ───────────────────────────────
+function renderLoop() {
+  requestAnimationFrame(renderLoop);
+
+  // Sync overlay canvas size to its display size
+  const { clientWidth: cw, clientHeight: ch } = overlayCanvas;
+  if (overlayCanvas.width !== cw || overlayCanvas.height !== ch) {
+    overlayCanvas.width  = cw;
+    overlayCanvas.height = ch;
+  }
+  ctx.clearRect(0, 0, cw, ch);
+
+  fpsLabel.textContent = `${measuredFps} fps`;
+
+  if (!lastData) {
+    drawCentreMessage('Waiting for camera…', '#64748b');
+    return;
+  }
+
+  const d = lastData;
+
+  // ── Pills ────────────────────────────────────────────────────────────
+  setPill(pillFace,   d.face_detected,  'Face');
+  setPill(pillHand,   d.hand_detected,  'Hand');
+  setPill(pillModels, d.models_ready,   'DL Models');
+
+  // ── State badge ──────────────────────────────────────────────────────
+  stateBadge.textContent = d.state ?? 'INACTIVE';
+  stateBadge.className   = d.state ?? 'INACTIVE';
+
+  // Alert flash overlay on video
+  alertFlash.classList.toggle('active', d.state === 'ALERT');
+
+  // ── Alarm (Web Audio) ────────────────────────────────────────────────
+  const _nowAlert = d.state === 'ALERT';
+  if (_nowAlert && !_wasAlert) startAlarm();
+  else if (!_nowAlert && _wasAlert) stopAlarm();
+  _wasAlert = _nowAlert;
+
+  // ── Gesture guide (show when not ACTIVE/ALERT) ───────────────────────
+  const isActive = d.state === 'ACTIVE' || d.state === 'ALERT';
+  gestureGuide.style.display = isActive ? 'none' : 'block';
+
+  if (!isActive) {
+    const step = d.gesture_step ?? 0;
+    // Highlight steps
+    ['step-0', 'step-1'].forEach((id, i) => {
+      const el = document.getElementById(id);
+      el.className = 'gesture-step' + (i < step ? ' done' : i === step ? ' current' : '');
+    });
+    // Hold bar: crude approximation from gesture step changes
+    holdBar.style.width = '0%'; // server doesn't expose hold_count; reset each frame
+    if (d.gesture_time_remaining != null) {
+      const pct = Math.max(0, (d.gesture_time_remaining / 10) * 100);
+      timerEl.textContent = `${d.gesture_time_remaining.toFixed(1)}s remaining`;
+      holdBar.style.background = pct > 40 ? '#22c55e' : '#f59e0b';
+      holdBar.style.width = pct + '%';
+    } else {
+      timerEl.textContent = 'Show thumbs up to begin';
+    }
+  }
+
+  // ── Metrics ──────────────────────────────────────────────────────────
+  setMetric('m-ear',     d.ear,     v => v.toFixed(3), v => v < 0.25 ? 'alert' : 'ok');
+  setMetric('m-mar',     d.mar,     v => v.toFixed(3), v => v > 0.60 ? 'warn'  : 'ok');
+  setMetric('m-perclos', d.perclos, v => (v * 100).toFixed(1) + '%', v => v > 0.20 ? 'alert' : 'ok');
+  setBoolMetric('m-microsleep', d.microsleep);
+  setBoolMetric('m-yawn',       d.yawn);
+  setBoolMetric('m-head',       d.head_abnormal);
+
+  setMetric('m-eye-prob',  d.eye_prob,  v => (v * 100).toFixed(1) + '%', v => v > 0.70 ? 'alert' : 'ok');
+  setMetric('m-yawn-prob', d.yawn_prob, v => (v * 100).toFixed(1) + '%', v => v > 0.70 ? 'warn'  : 'ok');
+
+  const fused = d.fused_score ?? 0;
+  const fuseEl = document.getElementById('m-fused');
+  fuseEl.textContent = fused.toFixed(3);
+  fuseEl.className = 'val ' + (fused >= 0.65 ? 'alert' : fused >= 0.40 ? 'warn' : 'ok');
+  const scoreBar = document.getElementById('score-bar');
+  scoreBar.style.width = Math.min(fused * 100, 100) + '%';
+  scoreBar.style.background = fused >= 0.65 ? '#ef4444' : fused >= 0.40 ? '#f59e0b' : '#22c55e';
+
+  // Indicators
+  document.getElementById('ind-face').classList.toggle('on', !!d.face_detected);
+  document.getElementById('ind-hand').classList.toggle('on', !!d.hand_detected);
+
+  // ── Overlay on video canvas ──────────────────────────────────────────
+  drawVideoOverlay(d, cw, ch);
+}
+
+// ── Video canvas overlay ──────────────────────────────────────────────────────
+function drawVideoOverlay(d, cw, ch) {
+  if (!d) return;
+
+  // State banner (top of video)
+  const stateColors = {
+    INACTIVE:   ['#1e293b', '#94a3b8'],
+    ACTIVATING: ['#78350f', '#fcd34d'],
+    ACTIVE:     ['#14532d', '#4ade80'],
+    ALERT:      ['#7f1d1d', '#fca5a5'],
+  };
+  const [bg, fg] = stateColors[d.state] ?? stateColors.INACTIVE;
+
+  ctx.fillStyle = bg + 'cc';
+  ctx.fillRect(0, 0, cw, 38);
+  ctx.fillStyle = fg;
+  ctx.font = 'bold 16px "Segoe UI", sans-serif';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillText('Driver Awareness Monitor  ·  ' + (d.state ?? 'INACTIVE'), 14, 19);
+
+  if (d.state === 'ALERT') {
+    // Pulsing "FATIGUE ALERT" text centre
+    ctx.save();
+    ctx.font = 'bold 36px "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = `rgba(255,100,100,${0.7 + 0.3 * Math.sin(Date.now() / 300)})`;
+    ctx.fillText('⚠ FATIGUE ALERT', cw / 2, ch / 2);
+    ctx.restore();
+  }
+
+  // Gesture hint when waiting
+  if (d.state === 'INACTIVE') {
+    ctx.save();
+    ctx.font = '14px "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#94a3b8cc';
+    ctx.fillText('Show 👍 then ✌️ to activate monitoring', cw / 2, ch - 20);
+    ctx.restore();
+  }
+
+  if (d.state === 'ACTIVATING') {
+    const step = d.gesture_step ?? 0;
+    const icons = ['👍', '✌️'];
+    const next  = icons[step] ?? '';
+    ctx.save();
+    ctx.font = '14px "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fcd34dcc';
+    ctx.fillText(`Now show: ${next}  (step ${step + 1} of ${d.gesture_total ?? 2})`, cw / 2, ch - 20);
+    ctx.restore();
+  }
+
+  // No-face warning
+  if ((d.state === 'ACTIVE' || d.state === 'ALERT') && !d.face_detected) {
+    ctx.save();
+    ctx.font = 'bold 14px "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fbbf24cc';
+    ctx.fillText('No face detected — position yourself in frame', cw / 2, ch - 20);
+    ctx.restore();
+  }
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+function setPill(el, on, label) {
+  el.textContent = label;
+  el.className   = 'pill ' + (on ? 'on' : 'off');
+}
+
+function setMetric(id, val, fmt, colorFn) {
+  const el = document.getElementById(id);
+  if (val == null) { el.textContent = '—'; el.className = 'val'; return; }
+  el.textContent = fmt(val);
+  el.className   = 'val ' + (colorFn ? colorFn(val) : '');
+}
+
+function setBoolMetric(id, val) {
+  const el = document.getElementById(id);
+  if (val == null) { el.textContent = '—'; el.className = 'val'; return; }
+  el.textContent = val ? 'YES' : 'NO';
+  el.className   = 'val ' + (val ? 'alert' : 'ok');
+}
+
+function drawCentreMessage(text, color) {
+  const cw = overlayCanvas.width, ch = overlayCanvas.height;
+  ctx.save();
+  ctx.font = '18px "Segoe UI", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = color;
+  ctx.fillText(text, cw / 2, ch / 2);
+  ctx.restore();
+}
+
+// ── Alarm ─────────────────────────────────────────────────────────────────────
+let _alarmCtx = null;
+let _alarmTick = null;
+let _wasAlert  = false;
+
+function _playBeep() {
+  if (!_alarmCtx) return;
+  const t = _alarmCtx.currentTime;
+  const osc  = _alarmCtx.createOscillator();
+  const gain = _alarmCtx.createGain();
+  osc.connect(gain);
+  gain.connect(_alarmCtx.destination);
+  osc.type = 'square';
+  osc.frequency.setValueAtTime(880, t);
+  gain.gain.setValueAtTime(0.35, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + 0.4);
+  osc.start(t);
+  osc.stop(t + 0.4);
+}
+
+function startAlarm() {
+  if (_alarmTick) return;
+  try {
+    _alarmCtx = new (window.AudioContext || window.webkitAudioContext)();
+    _playBeep();
+    _alarmTick = setInterval(_playBeep, 1200);
+  } catch (_) { /* no audio support */ }
+}
+
+function stopAlarm() {
+  clearInterval(_alarmTick);
+  _alarmTick = null;
+  if (_alarmCtx) { _alarmCtx.close().catch(() => {}); _alarmCtx = null; }
+}
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+startWebcam();
+connect();
+requestAnimationFrame(renderLoop);
+</script>
+</body>
+</html>

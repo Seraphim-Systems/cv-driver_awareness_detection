@@ -81,7 +81,7 @@ FATIGUE_SMOOTH_FRAMES = 90   # ~3 s at 30 fps
 
 # Score must drop BELOW this to clear an active alert (hysteresis).
 # Set lower than FATIGUE_ALERT_THRESHOLD so the alarm doesn't flicker.
-FATIGUE_CLEAR_THRESHOLD = 0.40
+FATIGUE_CLEAR_THRESHOLD = 0.5
 
 # Minimum seconds an alert must stay active before it can be cleared.
 # Prevents the alarm from dismissing the instant a microsleep ends.
@@ -112,7 +112,7 @@ FUSION_WEIGHT_CLASSICAL = 0.5
 FUSION_WEIGHT_DL = 0.5
 
 # Final fused score above this triggers ALERT state.
-FATIGUE_ALERT_THRESHOLD = 0.65
+FATIGUE_ALERT_THRESHOLD = 0.50
 
 # ---------------------------------------------------------------------------
 # Alert

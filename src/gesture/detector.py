@@ -33,7 +33,10 @@ class HandDetector:
     def __init__(self, max_hands: int = 2, min_detection_confidence: float = 0.7,
                  min_tracking_confidence: float = 0.6):
         options = HandLandmarkerOptions(
-            base_options=BaseOptions(model_asset_path=config.HAND_LANDMARKER_MODEL),
+            base_options=BaseOptions(
+                model_asset_path=config.HAND_LANDMARKER_MODEL,
+                delegate=BaseOptions.Delegate.CPU,
+            ),
             running_mode=RunningMode.IMAGE,
             num_hands=max_hands,
             min_hand_detection_confidence=min_detection_confidence,

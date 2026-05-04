@@ -58,12 +58,16 @@ def estimate_pose(pose_pts_px: np.ndarray, frame_w: int, frame_h: int
     singular = sy < 1e-6
 
     if not singular:
-        pitch = np.degrees(np.arctan2(-rot_mat[2, 0], sy))
-        yaw   = np.degrees(np.arctan2(rot_mat[2, 1], rot_mat[2, 2]))
+        # ZYX decomposition in OpenCV camera frame (X=right, Y=down, Z=depth):
+        # arctan2(-r20, sy)  → Y-rotation = head turning left/right  (yaw)
+        # arctan2(r21, r22)  → X-rotation = head nodding forward/back (pitch / head drop)
+        # arctan2(r10, r00)  → Z-rotation = head tilting sideways     (roll)
+        yaw   = np.degrees(np.arctan2(-rot_mat[2, 0], sy))
+        pitch = np.degrees(np.arctan2(rot_mat[2, 1], rot_mat[2, 2]))
         roll  = np.degrees(np.arctan2(rot_mat[1, 0], rot_mat[0, 0]))
     else:
-        pitch = np.degrees(np.arctan2(-rot_mat[2, 0], sy))
-        yaw   = 0.0
+        yaw   = np.degrees(np.arctan2(-rot_mat[2, 0], sy))
+        pitch = 0.0
         roll  = np.degrees(np.arctan2(-rot_mat[0, 1], rot_mat[1, 1]))
 
     return float(pitch), float(yaw), float(roll)

@@ -7,8 +7,11 @@ ENV PYTHONUNBUFFERED=1 \
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
   build-essential \
+  curl \
   ffmpeg \
   libgl1 \
+  libgles2 \
+  libegl1 \
   libglib2.0-0 \
   ca-certificates \
   && rm -rf /var/lib/apt/lists/*
@@ -18,10 +21,9 @@ WORKDIR /app
 # Copy dependency manifest first for caching
 COPY requirements.txt ./
 
-# Lightweight webserver deps (FastAPI + Uvicorn)
+# Install all dependencies (fastapi + uvicorn are in requirements.txt)
 RUN pip install --upgrade pip setuptools wheel \
-  && pip install -r requirements.txt \
-  && pip install fastapi "uvicorn[standard]"
+  && pip install -r requirements.txt
 
 # Copy application source
 COPY . /app
@@ -32,4 +34,7 @@ USER appuser
 
 EXPOSE 8000
 
-CMD ["uvicorn", "server.app:app", "--host", "0.0.0.0", "--port", "8000"]
+HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
+  CMD curl -f http://localhost:8000/health || exit 1
+
+CMD ["uvicorn", "server.app:app", "--host", "0.0.0.0", "--port", "8000", "--log-level", "info"]

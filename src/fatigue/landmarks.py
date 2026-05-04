@@ -52,7 +52,10 @@ class FaceMeshDetector:
     def __init__(self, min_detection_confidence: float = 0.5,
                  min_tracking_confidence: float = 0.5):
         options = FaceLandmarkerOptions(
-            base_options=BaseOptions(model_asset_path=config.FACE_LANDMARKER_MODEL),
+            base_options=BaseOptions(
+                model_asset_path=config.FACE_LANDMARKER_MODEL,
+                delegate=BaseOptions.Delegate.CPU,
+            ),
             running_mode=RunningMode.IMAGE,
             num_faces=1,
             min_face_detection_confidence=min_detection_confidence,

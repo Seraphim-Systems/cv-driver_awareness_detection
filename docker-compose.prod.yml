@@ -1,15 +1,24 @@
-version: "3.8"
-
 services:
   app:
     image: cv-driver-detect:prod
-    # Use 'expose' so the port is available to other services on the compose network
-    # but not bound on the host. The external proxy will route traffic.
+    # Port is only exposed to the compose network; the external reverse proxy
+    # (nginx, Caddy, Traefik, …) routes traffic in.
     expose:
       - "8000"
+    volumes:
+      # Set MODELS_DIR / ASSETS_DIR in your server .env or shell, or drop the
+      # files in the default relative paths used during local testing.
+      - ${MODELS_DIR:-./models}:/app/models:ro
+      - ${ASSETS_DIR:-./assets}:/app/assets:ro
     environment:
       - PYTHONUNBUFFERED=1
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
     networks:
       - proxy
 
